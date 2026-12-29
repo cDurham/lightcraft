@@ -56,7 +56,7 @@ thread_local! {
 /// Entry point of a render worker (called by `worker.js` after instantiating the module).
 /// `store` is the backend kind the page uses ("opfs", "idb" or "memory").
 #[wasm_bindgen]
-pub fn worker_main(store: String) {
+pub fn worker_main(store: String, gpu: bool) {
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
     let scope: web_sys::DedicatedWorkerGlobalScope = js_sys::global().unchecked_into();
     // The main thread sends jobs only after "ready", i.e. once storage is open, and one at a time.
@@ -71,6 +71,15 @@ pub fn worker_main(store: String) {
                 }
             },
         };
+        if gpu {
+            // (a render before the device is up runs on the CPU)
+            wasm_bindgen_futures::spawn_local(async {
+                match lightcraft_gpu::web::start().await {
+                    Ok(name) => log::info!("render worker: renders on the GPU ({name})"),
+                    Err(e) => log::info!("render worker: renders on the CPU: {e}"),
+                }
+            });
+        }
         let s = scope.clone();
         let onmessage = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |e: web_sys::MessageEvent| {
             let (s, b) = (s.clone(), backend.clone());
@@ -126,7 +135,15 @@ async fn handle(scope: &web_sys::DedicatedWorkerGlobalScope, backend: Option<Bac
             },
             None => None,
         };
-        let rendered = CORE.with(|c| c.borrow_mut().render(&job, original.as_deref()))?;
+        let prepared = CORE.with(|c| c.borrow_mut().prepare(&job, original.as_deref()))?;
+        set(&out, "decodeMs", &(now() - t0).into());
+        let rendered = match prepared.render_gpu(&job).await {
+            Ok(r) => {
+                set(&out, "gpu", &true.into());
+                r
+            }
+            Err(_) => prepared.render(&job)?,
+        };
         let mut stored = 0;
         if let (Some(b), Some(key)) = (&backend, job.thumb_key())
             && let Some(jpeg) = lightcraft_preview::encode_jpeg(&rendered.image)
@@ -208,6 +225,8 @@ struct Inner {
     remote_done: u64,
     inline_done: u64,
     inline_this_frame: bool,
+    /// The last worker jobs, for diagnostics.
+    recent: std::collections::VecDeque<serde_json::Value>,
 }
 
 impl Inner {
@@ -244,6 +263,7 @@ impl Workers {
     /// now: watching it from the start, a clear before the first render request still counts.
     pub fn start(
         n: usize,
+        gpu: bool,
         store: &str,
         backend: Option<Backend>,
         index: ThumbIndex,
@@ -264,6 +284,7 @@ impl Workers {
             remote_done: 0,
             inline_done: 0,
             inline_this_frame: false,
+            recent: Default::default(),
         })));
         let module = get(&js_sys::global(), "lightcraftModule");
         if module.is_undefined() {
@@ -301,6 +322,7 @@ impl Workers {
             let init = Object::new();
             set(&init, "module", &module);
             set(&init, "store", &store.into());
+            set(&init, "gpu", &gpu.into());
             if let Err(e) = worker.post_message(&init) {
                 log::warn!("render worker {attempt}: {e:?}");
                 // It never joins the list, so it must not answer to the index of the next worker.
@@ -409,6 +431,13 @@ impl Workers {
             });
         }
         g.remote_done += 1;
+        g.recent.push_back(serde_json::json!({
+            "slot": format!("{:?}", b.slot), "photo": b.photo, "ms": ms, "decodeMs": get(&data, "decodeMs").as_f64(),
+            "gpu": get(&data, "gpu").is_truthy(), "size": rendered.as_ref().ok().map(|r| [r.image.width, r.image.height]),
+        }));
+        while g.recent.len() > 400 {
+            g.recent.pop_front();
+        }
         let mut slide_photo = None;
         let rendered = match (rendered, &b.slide) {
             (Ok(mut r), Some(slide)) => {
@@ -446,6 +475,11 @@ impl Workers {
         }
         g.index.dirty = false;
         Some(g.index.to_json())
+    }
+
+    /// The last jobs done by workers, oldest first.
+    pub fn recent(&self) -> Vec<serde_json::Value> {
+        self.0.borrow().recent.iter().cloned().collect()
     }
 
     /// (workers alive, workers ready, jobs done remotely, jobs done inline).

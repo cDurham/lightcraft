@@ -6175,6 +6175,7 @@ dependencies = [
  "lightcraft-testkit",
  "log",
  "pollster 1.0.3",
+ "web-time",
  "wgpu",
 ]
 
@@ -6416,6 +6417,7 @@ dependencies = [
  "lightcraft-codecs",
  "lightcraft-color",
  "lightcraft-engine",
+ "lightcraft-gpu",
  "lightcraft-preview",
  "lightcraft-raster",
  "lightcraft-raw",
