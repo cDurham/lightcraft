@@ -266,8 +266,9 @@ impl LightcraftApp {
     /// screenshots need; returns the app for chaining.
     pub fn with_control(mut self, rx: Receiver<ControlRequest>) -> Self {
         self.control_rx = Some(rx);
-        // keep CPU copies of photo textures so `ui.screenshot {"headless": true}` can draw them
-        self.renderer.keep_pixels = true;
+        // keep CPU copies of photo textures so `ui.screenshot {"headless": true}` can draw them; not in the
+        // browser, where memory is short and every page has a control channel
+        self.renderer.keep_pixels = cfg!(not(target_arch = "wasm32"));
         self
     }
 

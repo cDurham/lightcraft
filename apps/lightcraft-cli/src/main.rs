@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! lightcraft-cli run [--demo | --library DIR | --connect [ADDR]] [--import PATH]… CMD [key=value…]…
-//! lightcraft-cli mcp [--headless] [--when-closed launch|headless|error] [--connect [ADDR]] [--demo] [--library DIR] [--command-tools] [FILES/FOLDERS…]
+//! lightcraft-cli mcp [--headless] [--when-closed launch|headless|error] [--connect [ADDR]] [--tab PORT --tab-origin ORIGIN --tab-token-file FILE] [--demo] [--library DIR] [--command-tools] [FILES/FOLDERS…]
 //! lightcraft-cli render <in> -o <out> [--set control=value]… [--settings FILE.json|FILE.lcpreset] [--preset ID] [--size N] [--quality Q]
 //! lightcraft-cli snapshot [--library DIR | --demo] [--script FILE.jsonl] [-o OUT.png] [--size WxH] [--scale S] [FILES…]
 //! lightcraft-cli merge hdr|panorama|hdr-panorama|hdr-batch [OPTIONS] FILES…
@@ -58,6 +58,11 @@ USAGE:
                           error (overrides the setting)
         --connect [ADDR]  drive an app started with `lightcraft --control 7980` (default
                           127.0.0.1:7980)
+        --tab PORT        drive LightCraft open in a browser tab, which links to this port on this
+                          computer (window.lightcraft.link); needs the next two
+        --tab-origin ORIGIN   where the tab's page comes from, such as https://photos.example;
+                          repeatable
+        --tab-token-file FILE   the file with the token the page links with; made when missing
         --demo            headless: start with the procedurally generated demo library
         --library DIR     headless: open (or create) a persistent LightCraft library; edits are saved
         --command-tools   also list one cmd_* tool per command (several hundred; by default commands run through command_run)
@@ -384,6 +389,9 @@ fn optional_address(args: &[String], i: &mut usize) -> String {
 
 fn mcp(args: &[String]) -> Result<(), String> {
     let mut connect: Option<String> = None;
+    let mut tab: Option<u16> = None;
+    let mut tab_origins = Vec::new();
+    let mut tab_token_file: Option<String> = None;
     let mut headless = false;
     let mut when_closed: Option<lightcraft_mcp::live::WhenAppClosed> = None;
     let mut demo = false;
@@ -399,6 +407,12 @@ fn mcp(args: &[String]) -> Result<(), String> {
                 connect = None;
                 headless = true;
             }
+            "--tab" => {
+                let port = take_value(args, &mut i, "--tab")?;
+                tab = Some(port.parse().ok().filter(|port| *port != 0).ok_or_else(|| format!("--tab takes a port, not `{port}`"))?);
+            }
+            "--tab-origin" => tab_origins.push(take_value(args, &mut i, "--tab-origin")?.to_string()),
+            "--tab-token-file" => tab_token_file = Some(take_value(args, &mut i, "--tab-token-file")?.to_string()),
             "--when-closed" => {
                 let name = take_value(args, &mut i, "--when-closed")?;
                 when_closed = Some(
@@ -414,6 +428,17 @@ fn mcp(args: &[String]) -> Result<(), String> {
             f => files.push(f.to_string()),
         }
         i += 1;
+    }
+    if tab.is_some() || tab_token_file.is_some() || !tab_origins.is_empty() {
+        let (Some(port), Some(file), false) = (tab, tab_token_file, tab_origins.is_empty()) else {
+            return Err("--tab PORT, --tab-origin ORIGIN and --tab-token-file FILE go together".into());
+        };
+        if connect.is_some() || headless || when_closed.is_some() || demo || library.is_some() || !files.is_empty() {
+            return Err("--tab works in the browser tab; use it without --connect, --headless, --when-closed, --demo, --library and FILES".into());
+        }
+        let link = craft_tab_link::TabLink::on_port(port, Path::new(&file), tab_origins).map_err(|e| format!("--tab: {e}"))?;
+        let mut server = Server::new(Box::new(lightcraft_mcp::tab::Tab::new(link))).with_command_tools(command_tools);
+        return server.serve_stdio(std::io::stdout()).map_err(|e| e.to_string());
     }
     // A session with files or a library of its own works without a window, as --headless does.
     let headless = headless || !files.is_empty() || demo || library.is_some();

@@ -22,3 +22,5 @@ log = { workspace = true }
 craft-control = { workspace = true }
 # The challenge sign-in to the window's agent server (`craft_automation::client`; no egui without `ui`).
 craft-automation = { workspace = true }
+# The listener a LightCraft browser tab links to (`tab`).
+craft-tab-link = { workspace = true }

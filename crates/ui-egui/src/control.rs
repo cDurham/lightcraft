@@ -845,7 +845,7 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
                             None => err("no writer"),
                         }
                     }
-                    _ => ok(json!({"width": r.image.width, "height": r.image.height, "histogram": r.histogram})),
+                    _ => wrap(with_picture(app, &r.image, json!({"width": r.image.width, "height": r.image.height, "histogram": r.histogram}))),
                 },
                 Err(e) => err(e),
             }
@@ -1280,14 +1280,29 @@ pub(crate) fn gesture_events_at(
     }
 }
 
+/// `result` of a picture asked for without a `path`. In the browser, which has no files to name, the PNG goes with
+/// it as base64 in `pngBase64`.
+fn with_picture(app: &LightcraftApp, image: &lightcraft_raster::Rgba8, mut result: Value) -> Result<Value, String> {
+    if cfg!(target_arch = "wasm32") {
+        let png = app.services.png.as_ref().ok_or("no encoder")?;
+        result["pngBase64"] = craft_mime::transfer::base64(&png(image)).into();
+    }
+    Ok(result)
+}
+
 /// Encode `image` as PNG and write it to the capture's pinned target, returning the control
 /// protocol's JSON result. The destination is revalidated before encoding; a new path is written
 /// with create-new semantics (never replacing a file that appeared), and a missing encoder or
-/// writer is an error. `None` only reports the image size without writing.
+/// writer is an error. `None` writes nothing: it reports the image size, in the browser with the PNG
+/// ([`with_picture`]).
 pub fn save_screenshot(app: &mut LightcraftApp, image: &egui::ColorImage, target: Option<&lightcraft_engine::originals::WriteTarget>) -> Value {
     let [w, h] = image.size;
     let Some(target) = target else {
-        return json!({"ok": true, "result": {"width": w, "height": h}});
+        let picture = lightcraft_raster::Rgba8::from_pixels(w, h, image.pixels.iter().map(|c| c.to_array())).ok_or("bad screenshot buffer".to_string());
+        return match picture.and_then(|picture| with_picture(app, &picture, json!({"width": w, "height": h}))) {
+            Ok(result) => success(result),
+            Err(e) => failure(e),
+        };
     };
     // Re-check the pinned destination immediately before encoding/writing. This is the point the
     // asynchronous renderer callback and the CPU fallback share.

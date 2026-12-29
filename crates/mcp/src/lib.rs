@@ -27,6 +27,8 @@ mod headless;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod live;
 mod server;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod tab;
 mod tools;
 #[cfg(not(target_arch = "wasm32"))]
 mod window;
